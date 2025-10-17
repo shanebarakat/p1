@@ -8,12 +8,29 @@ from sentry.testutils.helpers import with_feature
 
 
 class StatusDetailsValidatorTest(TestCase):
+    """
+    Test suite for StatusDetailsValidator, focusing on the validation of the 'inFutureRelease' field
+    under various conditions including feature flags, version formats, and release existence.
+    """
     def setUp(self):
         super().setUp()
         self.project = self.create_project()
         self.organization = self.project.organization
 
-    def get_validator(self, data=None, context=None):
+    def get_validator(
+        self,
+        data: dict | None = None,
+        context: dict | None = None,
+    ) -> StatusDetailsValidator:
+        """Create and return a StatusDetailsValidator instance.
+
+        Args:
+            data: Optional data dictionary for validation.
+            context: Optional context dictionary, defaults to including the project.
+
+        Returns:
+            An instance of StatusDetailsValidator.
+        """
         if context is None:
             context = {"project": self.project}
         validator = StatusDetailsValidator(data=data or {}, context=context, partial=True)
@@ -63,11 +80,14 @@ class StatusDetailsValidatorTest(TestCase):
     @with_feature("organizations:resolve-in-future-release")
     def test_validate_in_future_release_existing_release(self):
         """Test that validation passes when release exists for both semver and non-semver versions."""
-        expected_release = self.create_release(project=self.project, version="package@1.0.0")
-        self._validate_in_future_release_existing_release_helper(expected_release)
-
-        expected_release = self.create_release(project=self.project, version="non-semver-version")
-        self._validate_in_future_release_existing_release_helper(expected_release)
+        test_cases = [
+            ("semver", "package@1.0.0"),
+            ("non-semver", "non-semver-version"),
+        ]
+        for version_type, version in test_cases:
+            with self.subTest(version_type=version_type, version=version):
+                expected_release = self.create_release(project=self.project, version=version)
+                self._validate_in_future_release_existing_release_helper(expected_release)
 
     @with_feature("organizations:resolve-in-future-release")
     def test_validate_in_future_release_nonexistent_release_valid_semver(self):

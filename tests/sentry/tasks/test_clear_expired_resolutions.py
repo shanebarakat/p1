@@ -13,14 +13,31 @@ from sentry.types.activity import ActivityType
 
 
 class ClearExpiredResolutionsTest(TestCase):
+
+    def _create_future_resolution_group(self, project, old_release, future_version) -> tuple[Group, GroupResolution]:
+        group = self.create_group(
+            project=project,
+            status=GroupStatus.RESOLVED,
+            active_at=timezone.now()
+        )
+        resolution = GroupResolution.objects.create(
+            group=group,
+            release=old_release,
+            type=GroupResolution.Type.in_future_release,
+            future_release_version=future_version,
+            status=GroupResolution.Status.pending,
+        )
+        return group, resolution
+
     def test_task_persistent_name(self) -> None:
+        """Test that the task has the correct persistent name."""
         assert clear_expired_resolutions.name == "sentry.tasks.clear_expired_resolutions"
 
     def test_simple(self) -> None:
+        """Test basic clearing of expired resolutions when a new release is created."""
         project = self.create_project()
 
-        old_release = Release.objects.create(organization_id=project.organization_id, version="a")
-        old_release.add_project(project)
+        old_release = self.create_release(project=project, version="a")
 
         group1 = self.create_group(
             project=project, status=GroupStatus.RESOLVED, active_at=timezone.now()
@@ -36,12 +53,11 @@ class ClearExpiredResolutionsTest(TestCase):
             data={"version": ""},
         )
 
-        new_release = Release.objects.create(
-            organization_id=project.organization_id,
+        new_release = self.create_release(
+            project=project,
             version="b",
             date_added=timezone.now() + timedelta(minutes=1),
         )
-        new_release.add_project(project)
 
         group2 = self.create_group(status=GroupStatus.UNRESOLVED, active_at=timezone.now())
         resolution2 = GroupResolution.objects.create(
@@ -86,16 +102,7 @@ class ClearExpiredResolutionsTest(TestCase):
         old_release = self.create_release(
             project=project, version="package@1.0.0", date_added=timezone.now()
         )
-        group = self.create_group(
-            project=project, status=GroupStatus.RESOLVED, active_at=timezone.now()
-        )
-        resolution = GroupResolution.objects.create(
-            group=group,
-            release=old_release,
-            type=GroupResolution.Type.in_future_release,
-            future_release_version="package@2.0.0",
-            status=GroupResolution.Status.pending,
-        )
+        group, resolution = self._create_future_resolution_group(project, old_release, "package@2.0.0")
         activity = self.create_group_activity(
             group=group,
             type=ActivityType.SET_RESOLVED_IN_RELEASE.value,
@@ -128,16 +135,7 @@ class ClearExpiredResolutionsTest(TestCase):
         old_release = self.create_release(
             project=project, version="package@1.0.0", date_added=timezone.now()
         )
-        group = self.create_group(
-            project=project, status=GroupStatus.RESOLVED, active_at=timezone.now()
-        )
-        resolution = GroupResolution.objects.create(
-            group=group,
-            release=old_release,
-            type=GroupResolution.Type.in_future_release,
-            future_release_version="package@2.0.0",
-            status=GroupResolution.Status.pending,
-        )
+        group, resolution = self._create_future_resolution_group(project, old_release, "package@2.0.0")
 
         # Create the 2.0.0 release that should trigger resolution clearing
         new_release = self.create_release(
@@ -166,16 +164,7 @@ class ClearExpiredResolutionsTest(TestCase):
         old_release = self.create_release(
             project=project1, version="package@1.0.0", date_added=timezone.now()
         )
-        group = self.create_group(
-            project=project1, status=GroupStatus.RESOLVED, active_at=timezone.now()
-        )
-        resolution = GroupResolution.objects.create(
-            group=group,
-            release=old_release,
-            type=GroupResolution.Type.in_future_release,
-            future_release_version="package@2.0.0",
-            status=GroupResolution.Status.pending,
-        )
+        group, resolution = self._create_future_resolution_group(project1, old_release, "package@2.0.0")
 
         # Create the 2.0.0 release in project2 (different organization)
         new_release = self.create_release(
@@ -200,16 +189,7 @@ class ClearExpiredResolutionsTest(TestCase):
         old_release = self.create_release(project=project, version="package@1.0.0")
 
         # group 1: resolved in future release 1.0.0
-        group1 = self.create_group(
-            project=project, status=GroupStatus.RESOLVED, active_at=timezone.now()
-        )
-        resolution1 = GroupResolution.objects.create(
-            group=group1,
-            release=old_release,
-            type=GroupResolution.Type.in_future_release,
-            future_release_version="package@1.0.0",
-            status=GroupResolution.Status.pending,
-        )
+        group1, resolution1 = self._create_future_resolution_group(project, old_release, "package@1.0.0")
         activity1 = self.create_group_activity(
             group=group1,
             type=ActivityType.SET_RESOLVED_IN_RELEASE.value,
@@ -218,16 +198,7 @@ class ClearExpiredResolutionsTest(TestCase):
         )
 
         # group 2: resolved in future release 2.0.0
-        group2 = self.create_group(
-            project=project, status=GroupStatus.RESOLVED, active_at=timezone.now()
-        )
-        resolution2 = GroupResolution.objects.create(
-            group=group2,
-            release=old_release,
-            type=GroupResolution.Type.in_future_release,
-            future_release_version="package@2.0.0",
-            status=GroupResolution.Status.pending,
-        )
+        group2, resolution2 = self._create_future_resolution_group(project, old_release, "package@2.0.0")
         activity2 = self.create_group_activity(
             group=group2,
             type=ActivityType.SET_RESOLVED_IN_RELEASE.value,
@@ -236,16 +207,7 @@ class ClearExpiredResolutionsTest(TestCase):
         )
 
         # group 3: resolved in future release 3.0.0
-        group3 = self.create_group(
-            project=project, status=GroupStatus.RESOLVED, active_at=timezone.now()
-        )
-        resolution3 = GroupResolution.objects.create(
-            group=group3,
-            release=old_release,
-            type=GroupResolution.Type.in_future_release,
-            future_release_version="package@3.0.0",
-            status=GroupResolution.Status.pending,
-        )
+        group3, resolution3 = self._create_future_resolution_group(project, old_release, "package@3.0.0")
         activity3 = self.create_group_activity(
             group=group3,
             type=ActivityType.SET_RESOLVED_IN_RELEASE.value,

@@ -71,7 +71,7 @@ class StatusDetailsValidator(serializers.Serializer[StatusDetailsResult]):
                 )
             except IndexError:
                 raise serializers.ValidationError(
-                    "No release data present in the system to form a basis for 'Next Release'"
+                    "No releases found for the project. Cannot resolve in next release."
                 )
         else:
             try:
@@ -80,7 +80,7 @@ class StatusDetailsValidator(serializers.Serializer[StatusDetailsResult]):
                 )
             except Release.DoesNotExist:
                 raise serializers.ValidationError(
-                    "Unable to find a release with the given version."
+                    f"Release with version '{value}' not found."
                 )
 
     def validate_inNextRelease(self, value: bool) -> "Release":
@@ -93,10 +93,29 @@ class StatusDetailsValidator(serializers.Serializer[StatusDetailsResult]):
             )
         except IndexError:
             raise serializers.ValidationError(
-                "No release data present in the system to form a basis for 'Next Release'"
+                "No releases found for the project. Cannot resolve in next release."
             )
 
     def validate_inFutureRelease(self, value: str) -> "Release | None":
+        """
+        Validate the 'inFutureRelease' field.
+
+        This method first checks if the organization has the 'organizations:resolve-in-future-release'
+        feature enabled. Then, it validates the provided release version.
+
+        - If the release exists in the database, it accepts any valid release version format.
+        - If the release does not exist, it must conform to the semver format.
+
+        Args:
+            value: The release version string to validate.
+
+        Returns:
+            The Release object if it exists, otherwise None for future releases.
+
+        Raises:
+            ValidationError: If the feature is not enabled, the version is invalid,
+                             or other validation issues occur.
+        """
         project = self.context["project"]
 
         if not features.has("organizations:resolve-in-future-release", project.organization):
@@ -110,16 +129,15 @@ class StatusDetailsValidator(serializers.Serializer[StatusDetailsResult]):
             )
 
         try:
-            # release doesn't have to be semver if it exists
-            # because we'll just use the resolveInRelease logic
+            # If release exists, accept it even if not semver
             release = Release.objects.get(
                 projects=project, organization_id=project.organization_id, version=value
             )
         except Release.DoesNotExist:
-            # release must be semver if it doesn't exist
+            # For non-existing releases, enforce semver
             if not Release.is_semver_version(value):
                 raise serializers.ValidationError(
-                    "Invalid semver format. Please use format: package@major.minor.patch[-prerelease][+build]"
+                    "Invalid semver format for future release. Please use: major.minor.patch[-prerelease][+build] or package@major.minor.patch[-prerelease][+build]."
                 )
             release = None
 
@@ -133,9 +151,19 @@ class StatusDetailsValidator(serializers.Serializer[StatusDetailsResult]):
 
     def _preserve_future_release_version(self, attrs: dict[str, Any]) -> dict[str, Any]:
         """
-        Store the original future release version string for inFutureRelease since the validator
-        transforms it to a Release object or None, but we need the version string for
-        process_group_resolution.
+        Preserve the original future release version string for later use.
+
+        The validate_inFutureRelease method returns a Release object or None, but the original
+        version string is needed in process_group_resolution to set the future_release_version field.
+
+        This method retrieves the original string from initial_data (handling nested serializer cases)
+        and stores it in attrs under the key '_future_release_version'.
+
+        Args:
+            attrs: The dictionary of validated attributes.
+
+        Returns:
+            The attrs dictionary with the preserved version added if applicable.
         """
         if "inFutureRelease" in attrs:
             initial_data = getattr(self, "initial_data", {})
