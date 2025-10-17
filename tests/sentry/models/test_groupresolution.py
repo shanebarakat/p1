@@ -7,6 +7,9 @@ from sentry.testutils.cases import TestCase
 from sentry.testutils.helpers.features import with_feature
 
 
+"""Tests for the GroupResolution model, verifying the has_resolution method across various resolution types and release scenarios."""
+
+
 class GroupResolutionTest(TestCase):
     def setUp(self) -> None:
         super().setUp()
@@ -19,96 +22,111 @@ class GroupResolutionTest(TestCase):
         self.new_semver_release = self.create_release(version="foo_package@2.0")
 
     def test_in_next_release_with_new_release(self) -> None:
+        """Test that a group resolved in next release using an old release does not have resolution for a newer release."""
         GroupResolution.objects.create(
             release=self.old_release, group=self.group, type=GroupResolution.Type.in_next_release
         )
         assert not GroupResolution.has_resolution(self.group, self.new_release)
 
     def test_in_next_release_with_same_release(self) -> None:
+        """Test that a group resolved in next release using an old release has resolution for the same old release."""
         GroupResolution.objects.create(
             release=self.old_release, group=self.group, type=GroupResolution.Type.in_next_release
         )
         assert GroupResolution.has_resolution(self.group, self.old_release)
 
     def test_in_next_release_with_old_release(self) -> None:
+        """Test that a group resolved in next release using a new release has resolution for an older release."""
         GroupResolution.objects.create(
             release=self.new_release, group=self.group, type=GroupResolution.Type.in_next_release
         )
         assert GroupResolution.has_resolution(self.group, self.old_release)
 
     def test_for_semver_when_current_release_version_is_set_with_new_semver_release(self) -> None:
+        """Test semver resolution when current_release_version is set for a newer semver release - no resolution for both types."""
         # Behaviour should be the same in both `in_release` and `in_next_release` because if
         # `current_release_version` is set then comparison will be > current_release_version
         # should not have a resolution
         for grp_res_type in [GroupResolution.Type.in_release, GroupResolution.Type.in_next_release]:
-            grp_resolution = GroupResolution.objects.create(
-                release=self.old_semver_release,
-                current_release_version=self.old_semver_release.version,
-                group=self.group,
-                type=grp_res_type,
-            )
-            assert not GroupResolution.has_resolution(self.group, self.new_semver_release)
+            with self.subTest(resolution_type=grp_res_type):
+                grp_resolution = GroupResolution.objects.create(
+                    release=self.old_semver_release,
+                    current_release_version=self.old_semver_release.version,
+                    group=self.group,
+                    type=grp_res_type,
+                )
+                assert not GroupResolution.has_resolution(self.group, self.new_semver_release)
 
-            grp_resolution.delete()
+                grp_resolution.delete()
 
     def test_for_semver_when_current_release_version_is_set_with_same_release(self) -> None:
+        """Test semver resolution when current_release_version is set for the same release - has resolution for both types."""
         for grp_res_type in [GroupResolution.Type.in_release, GroupResolution.Type.in_next_release]:
-            grp_resolution = GroupResolution.objects.create(
-                release=self.old_semver_release,
-                current_release_version=self.old_semver_release.version,
-                group=self.group,
-                type=grp_res_type,
-            )
-            assert GroupResolution.has_resolution(self.group, self.old_semver_release)
+            with self.subTest(resolution_type=grp_res_type):
+                grp_resolution = GroupResolution.objects.create(
+                    release=self.old_semver_release,
+                    current_release_version=self.old_semver_release.version,
+                    group=self.group,
+                    type=grp_res_type,
+                )
+                assert GroupResolution.has_resolution(self.group, self.old_semver_release)
 
-            grp_resolution.delete()
+                grp_resolution.delete()
 
     def test_for_semver_when_current_release_version_is_set_with_old_semver_release(self) -> None:
+        """Test semver resolution when current_release_version is set for an older semver release - has resolution for both types."""
         for grp_res_type in [GroupResolution.Type.in_release, GroupResolution.Type.in_next_release]:
-            grp_resolution = GroupResolution.objects.create(
-                release=self.new_semver_release,
-                current_release_version=self.new_semver_release.version,
-                group=self.group,
-                type=grp_res_type,
-            )
-            assert GroupResolution.has_resolution(self.group, self.old_semver_release)
-            grp_resolution.delete()
+            with self.subTest(resolution_type=grp_res_type):
+                grp_resolution = GroupResolution.objects.create(
+                    release=self.new_semver_release,
+                    current_release_version=self.new_semver_release.version,
+                    group=self.group,
+                    type=grp_res_type,
+                )
+                assert GroupResolution.has_resolution(self.group, self.old_semver_release)
+                grp_resolution.delete()
 
     def test_when_current_release_version_is_set_with_new_release(self) -> None:
+        """Test non-semver resolution when current_release_version is set for a new release - no resolution for both types."""
         for grp_res_type in [GroupResolution.Type.in_release, GroupResolution.Type.in_next_release]:
-            grp_resolution = GroupResolution.objects.create(
-                release=self.old_release,
-                current_release_version=self.old_release.version,
-                group=self.group,
-                type=grp_res_type,
-            )
-            assert not GroupResolution.has_resolution(self.group, self.new_release)
+            with self.subTest(resolution_type=grp_res_type):
+                grp_resolution = GroupResolution.objects.create(
+                    release=self.old_release,
+                    current_release_version=self.old_release.version,
+                    group=self.group,
+                    type=grp_res_type,
+                )
+                assert not GroupResolution.has_resolution(self.group, self.new_release)
 
-            grp_resolution.delete()
+                grp_resolution.delete()
 
     def test_when_current_release_version_is_set_with_same_release(self) -> None:
+        """Test non-semver resolution when current_release_version is set for the same release - has resolution for both types."""
         for grp_res_type in [GroupResolution.Type.in_release, GroupResolution.Type.in_next_release]:
-            grp_resolution = GroupResolution.objects.create(
-                release=self.old_release,
-                current_release_version=self.old_release.version,
-                group=self.group,
-                type=grp_res_type,
-            )
-            assert GroupResolution.has_resolution(self.group, self.old_release)
+            with self.subTest(resolution_type=grp_res_type):
+                grp_resolution = GroupResolution.objects.create(
+                    release=self.old_release,
+                    current_release_version=self.old_release.version,
+                    group=self.group,
+                    type=grp_res_type,
+                )
+                assert GroupResolution.has_resolution(self.group, self.old_release)
 
-            grp_resolution.delete()
+                grp_resolution.delete()
 
     def test_when_current_release_version_is_set_with_old_release(self) -> None:
+        """Test non-semver resolution when current_release_version is set for an old release - has resolution for both types."""
         for grp_res_type in [GroupResolution.Type.in_release, GroupResolution.Type.in_next_release]:
-            grp_resolution = GroupResolution.objects.create(
-                release=self.new_release,
-                current_release_version=self.new_release.version,
-                group=self.group,
-                type=grp_res_type,
-            )
-            assert GroupResolution.has_resolution(self.group, self.old_release)
+            with self.subTest(resolution_type=grp_res_type):
+                grp_resolution = GroupResolution.objects.create(
+                    release=self.new_release,
+                    current_release_version=self.new_release.version,
+                    group=self.group,
+                    type=grp_res_type,
+                )
+                assert GroupResolution.has_resolution(self.group, self.old_release)
 
-            grp_resolution.delete()
+                grp_resolution.delete()
 
     def test_when_current_release_version_is_set_incorrect_inputs_fallback_to_older_model(
         self,
@@ -156,48 +174,56 @@ class GroupResolutionTest(TestCase):
             assert not GroupResolution.has_resolution(self.group, release)
 
     def test_in_release_with_new_release(self) -> None:
+        """Test that a group resolved in release using an old release does not have resolution for a newer release."""
         GroupResolution.objects.create(
             release=self.old_release, group=self.group, type=GroupResolution.Type.in_release
         )
         assert not GroupResolution.has_resolution(self.group, self.new_release)
 
     def test_in_release_with_current_release(self) -> None:
+        """Test that a group resolved in release using an old release does not have resolution for the same old release."""
         GroupResolution.objects.create(
             release=self.old_release, group=self.group, type=GroupResolution.Type.in_release
         )
         assert not GroupResolution.has_resolution(self.group, self.old_release)
 
     def test_in_release_with_old_release(self) -> None:
+        """Test that a group resolved in release using a new release has resolution for an older release."""
         GroupResolution.objects.create(
             release=self.new_release, group=self.group, type=GroupResolution.Type.in_release
         )
         assert GroupResolution.has_resolution(self.group, self.old_release)
 
     def test_for_semver_in_release_with_new_release(self) -> None:
+        """Test semver in_release resolution with old semver release does not apply to new semver release."""
         GroupResolution.objects.create(
             release=self.old_semver_release, group=self.group, type=GroupResolution.Type.in_release
         )
         assert not GroupResolution.has_resolution(self.group, self.new_semver_release)
 
     def test_for_semver_in_release_with_current_release(self) -> None:
+        """Test semver in_release resolution with old semver release does not apply to the same old semver release."""
         GroupResolution.objects.create(
             release=self.old_semver_release, group=self.group, type=GroupResolution.Type.in_release
         )
         assert not GroupResolution.has_resolution(self.group, self.old_semver_release)
 
     def test_for_semver_in_release_with_old_release(self) -> None:
+        """Test semver in_release resolution with new semver release applies to old semver release."""
         GroupResolution.objects.create(
             release=self.new_semver_release, group=self.group, type=GroupResolution.Type.in_release
         )
         assert GroupResolution.has_resolution(self.group, self.old_semver_release)
 
     def test_no_release_with_resolution(self) -> None:
+        """Test has_resolution with None release when there is an in_release resolution - returns True."""
         GroupResolution.objects.create(
             release=self.new_release, group=self.group, type=GroupResolution.Type.in_release
         )
         assert GroupResolution.has_resolution(self.group, None)
 
     def test_no_release_with_no_resolution(self) -> None:
+        """Test has_resolution with None release when no resolution - returns False."""
         assert not GroupResolution.has_resolution(self.group, None)
 
     @with_feature("organizations:resolve-in-future-release")
@@ -294,6 +320,7 @@ class GroupResolutionTest(TestCase):
         assert GroupResolution.has_resolution(self.group, release_v2_newer_date)
 
     def test_all_resolutions_are_implemented(self) -> None:
+        """Test that has_resolution is implemented for all GroupResolution types and does not return NotImplemented."""
         resolution_types = [
             attr for attr in vars(GroupResolution.Type) if not attr.startswith("__")
         ]

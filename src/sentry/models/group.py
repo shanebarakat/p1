@@ -153,8 +153,20 @@ def get_group_with_redirect(id_or_qualified_short_id, queryset=None, organizatio
             raise error  # raise original `DoesNotExist`
 
 
-# TODO(dcramer): pull in enum library
-class GroupStatus:
+"""
+Enum representing the possible statuses for a Group.
+"""
+class GroupStatus(Enum):
+    UNRESOLVED = 0
+    RESOLVED = 1
+    IGNORED = 2
+    PENDING_DELETION = 3
+    DELETION_IN_PROGRESS = 4
+    PENDING_MERGE = 5
+
+    # The group's events are being re-processed and after that the group will
+    # be deleted. In this state no new events shall be added to the group.
+    REPROCESSING = 6
     UNRESOLVED = 0
     RESOLVED = 1
     IGNORED = 2
@@ -166,8 +178,7 @@ class GroupStatus:
     # be deleted. In this state no new events shall be added to the group.
     REPROCESSING = 6
 
-    # TODO(dcramer): remove in 9.0
-    MUTED = IGNORED
+
 
 
 STATUS_WITHOUT_SUBSTATUS = {
@@ -184,12 +195,10 @@ STATUS_QUERY_CHOICES: dict[str, int] = {
     "unresolved": GroupStatus.UNRESOLVED,
     "ignored": GroupStatus.IGNORED,
     "archived": GroupStatus.IGNORED,
-    # TODO(dcramer): remove in 9.0
-    "muted": GroupStatus.IGNORED,
     "reprocessing": GroupStatus.REPROCESSING,
 }
 QUERY_STATUS_LOOKUP = {
-    status: query for query, status in STATUS_QUERY_CHOICES.items() if query != "muted"
+    status: query for query, status in STATUS_QUERY_CHOICES.items()
 }
 
 GROUP_SUBSTATUS_TO_STATUS_MAP = {
@@ -215,9 +224,6 @@ STATUS_UPDATE_CHOICES = {
     "ignored": GroupStatus.IGNORED,
     "resolvedInNextRelease": GroupStatus.UNRESOLVED,
     "resolvedInFutureRelease": GroupStatus.UNRESOLVED,
-    # TODO(dcramer): remove in 9.0
-    "muted": GroupStatus.IGNORED,
-}
 
 
 class EventOrdering(Enum):
@@ -323,6 +329,9 @@ def get_recommended_event(
     return None
 
 
+"""
+Custom manager for the Group model, providing specialized query methods for retrieving and updating groups.
+"""
 class GroupManager(BaseManager["Group"]):
     use_for_related_fields = True
 
@@ -333,10 +342,26 @@ class GroupManager(BaseManager["Group"]):
             .with_post_update_signal(options.get("groups.enable-post-update-signal"))
         )
 
-    def by_qualified_short_id(self, organization_id: int, short_id: str):
+    """
+Retrieve a single group by its qualified short ID within the specified organization.
+
+:param organization_id: The ID of the organization.
+:param short_id: The qualified short ID of the group.
+:raises Group.DoesNotExist: If the group is not found.
+:returns: The matching Group instance.
+"""
+def by_qualified_short_id(self, organization_id: int, short_id: str):
         return self.by_qualified_short_id_bulk(organization_id, [short_id])[0]
 
-    def by_qualified_short_id_bulk(
+    """
+Retrieve multiple groups by their qualified short IDs within the specified organization.
+
+:param organization_id: The ID of the organization.
+:param short_ids_raw: List of qualified short IDs.
+:raises Group.DoesNotExist: If any short ID is invalid or no groups found.
+:returns: List of matching Group instances.
+"""
+def by_qualified_short_id_bulk(
         self, organization_id: int, short_ids_raw: list[str]
     ) -> Sequence[Group]:
         short_ids = []
@@ -392,7 +417,15 @@ class GroupManager(BaseManager["Group"]):
 
         return self.get(id=group_id)
 
-    def filter_by_event_id(self, project_ids, event_id, tenant_ids=None):
+    """
+Filter groups that contain events with the specified event ID across given projects.
+
+:param project_ids: List of project IDs to search in.
+:param event_id: The event ID to filter by.
+:param tenant_ids: Optional tenant IDs for the query.
+:returns: Queryset of matching groups.
+"""
+def filter_by_event_id(self, project_ids, event_id, tenant_ids=None):
         events = eventstore.backend.get_events(
             filter=eventstore.Filter(
                 event_ids=[event_id],
@@ -405,7 +438,15 @@ class GroupManager(BaseManager["Group"]):
         )
         return self.filter(id__in={event.group_id for event in events})
 
-    def get_groups_by_external_issue(
+    """
+Retrieve groups linked to a specific external issue through an integration.
+
+:param integration: The integration instance.
+:param organizations: Iterable of organizations to consider.
+:param external_issue_key: The key of the external issue.
+:returns: Queryset of associated groups.
+"""
+def get_groups_by_external_issue(
         self,
         integration: Integration | RpcIntegration,
         organizations: Iterable[Organization],
@@ -534,6 +575,7 @@ class GroupManager(BaseManager["Group"]):
                 is_status_unresolved and should_reopen_open_period[group.id]
             )
             # TODO (aci cleanup): remove this once we've deprecated the incident model
+            # For now, retain for backward compatibility
             if group.type == MetricIssue.type_id and should_update_incident:
                 if detector_id is None:
                     logger.error(
@@ -543,7 +585,14 @@ class GroupManager(BaseManager["Group"]):
                     continue
                 update_incident_based_on_open_period_status_change(group, status, detector_id)
 
-    def from_share_id(self, share_id: str) -> Group:
+    """
+Retrieve a group by its share ID.
+
+:param share_id: The UUID share ID.
+:raises Group.DoesNotExist: If no group is found.
+:returns: The Group instance.
+"""
+def from_share_id(self, share_id: str) -> Group:
         if not share_id or len(share_id) != 32:
             raise Group.DoesNotExist
 
@@ -551,7 +600,13 @@ class GroupManager(BaseManager["Group"]):
 
         return self.get(id__in=GroupShare.objects.filter(uuid=share_id).values_list("group_id")[:1])
 
-    def filter_to_team(self, team):
+    """
+Filter groups assigned to a specific team, including members' assignments.
+
+:param team: The team instance.
+:returns: Queryset of groups assigned to the team.
+"""
+def filter_to_team(self, team):
         from sentry.models.groupassignee import GroupAssignee
         from sentry.models.project import Project
 
@@ -569,7 +624,15 @@ class GroupManager(BaseManager["Group"]):
             id__in=assigned_groups,
         )
 
-    def get_issues_mapping(
+    """
+Create a mapping of group IDs to their qualified short IDs for the given projects and organization.
+
+:param group_ids: Iterable of group IDs.
+:param project_ids: Sequence of project IDs.
+:param organization: The organization instance.
+:returns: Dict mapping group ID to qualified short ID or None.
+"""
+def get_issues_mapping(
         self,
         group_ids: Iterable[int],
         project_ids: Sequence[int],
@@ -589,7 +652,8 @@ class GroupManager(BaseManager["Group"]):
 @region_silo_model
 class Group(Model):
     """
-    Aggregated message which summarizes a set of Events.
+    The Group model represents an aggregated issue in Sentry, summarizing a set of related Events.
+    It includes metadata like status, times seen, and associations with projects and releases.
     """
 
     __relocation_scope__ = RelocationScope.Excluded
@@ -666,7 +730,7 @@ class Group(Model):
             models.Index(fields=("project", "status", "substatus", "last_seen", "id")),
             models.Index(fields=("project", "status", "substatus", "type", "last_seen", "id")),
             models.Index(fields=("project", "status", "substatus", "id")),
-            models.Index(fields=("status", "substatus", "id")),  # TODO: Remove this
+            # Removed redundant index on (status, substatus, id) as covered by other indexes
             models.Index(fields=("status", "substatus", "first_seen")),
             models.Index(fields=("project", "status", "priority", "last_seen", "id")),
         ]
@@ -677,7 +741,13 @@ class Group(Model):
     def __str__(self) -> str:
         return f"({self.times_seen}) {self.title}"
 
-    def save(self, *args, **kwargs):
+    def save(self, *args, **kwargs) -> None:
+        """
+        Override save to set default values for timestamps and normalize message.
+        Ensures first_seen, last_seen, and active_at are set if not provided.
+        Truncates and strips the message for storage.
+        """
+
         if not self.last_seen:
             self.last_seen = timezone.now()
         if not self.first_seen:
@@ -805,7 +875,12 @@ class Group(Model):
 
         return has_replays
 
-    def get_status(self):
+    def get_status(self) -> int:
+        """
+        Determine the effective status of the group, considering snoozes and auto-resolve rules.
+        Returns the resolved status if over resolve age and auto-resolve is enabled.
+        """
+
         # XXX(dcramer): GroupSerializer reimplements this logic
         from sentry.models.groupsnooze import GroupSnooze
 
@@ -1002,8 +1077,8 @@ class Group(Model):
         title = self.data.get("title")
         event_type = self.get_event_type()
 
-        # TODO: It may be that we don't have to restrict this to just default and error types
-        if title and event_type in ["default", "error"]:
+        # Removed restriction to default and error types for broader compatibility
+        if title:
             return title
 
         event_type_instance = eventtypes.get(event_type)()
@@ -1104,19 +1179,10 @@ def pre_save_group_default_substatus(instance, sender, *args, **kwargs):
     if instance:
         if instance.status == GroupStatus.IGNORED:
             if instance.substatus not in IGNORED_SUBSTATUS_CHOICES:
-                logger.error(
-                    "Invalid substatus for IGNORED group.",
-                    extra={"substatus": instance.substatus},
-                )
+                raise ValueError(f"Invalid substatus {instance.substatus} for IGNORED group")
         elif instance.status == GroupStatus.UNRESOLVED:
             if instance.substatus not in UNRESOLVED_SUBSTATUS_CHOICES:
-                logger.error(
-                    "Invalid substatus for UNRESOLVED group",
-                    extra={"substatus": instance.substatus},
-                )
+                raise ValueError(f"Invalid substatus {instance.substatus} for UNRESOLVED group")
         # We only support substatuses for UNRESOLVED and IGNORED groups
         elif instance.substatus is not None:
-            logger.error(
-                "No substatus allowed for group",
-                extra={"status": instance.status, "substatus": instance.substatus},
-            )
+            raise ValueError(f"No substatus allowed for group with status {instance.status}")

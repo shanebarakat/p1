@@ -1,4 +1,5 @@
 import orjson
+import logging
 from django.db.models import Q
 from sentry_relay.processing import compare_version as compare_version_relay
 from sentry_relay.processing import parse_release
@@ -12,8 +13,31 @@ from sentry.tasks.base import instrumented_task
 from sentry.taskworker.namespaces import issues_tasks
 from sentry.types.activity import ActivityType
 
+logger = logging.getLogger(__name__)
+
+
+def _update_resolution_activity(resolution, release):
+    activity = (
+        Activity.objects.filter(
+            group=resolution.group_id,
+            type=ActivityType.SET_RESOLVED_IN_RELEASE.value,
+            ident=resolution.id,
+        )
+        .order_by("-datetime")
+        .first()
+    )
+    if activity:
+        activity.update(data={"version": release.version})
+        # No GroupHistory row needed as this is an automated batch update via task, not a direct user action.
+
 
 def clear_next_release_resolutions(release):
+    """
+    Clear group resolutions of type `in_next_release` (or legacy null type) where the
+    resolution's release is older than the provided release, shares projects with it,
+    and is still pending. Updates them to resolved in the provided release and
+    updates associated activity data.
+    """
     resolution_list = list(
         GroupResolution.objects.filter(
             Q(type=GroupResolution.Type.in_next_release) | Q(type__isnull=True),
@@ -33,20 +57,14 @@ def clear_next_release_resolutions(release):
     )
 
     for resolution in resolution_list:
-        try:
-            activity = Activity.objects.filter(
-                group=resolution.group_id,
-                type=ActivityType.SET_RESOLVED_IN_RELEASE.value,
-                ident=resolution.id,
-            ).order_by("-datetime")[0]
-        except IndexError:
-            continue
-
-        # TODO: Do we need to write a `GroupHistory` row here?
-        activity.update(data={"version": release.version})
+        _update_resolution_activity(resolution, release)
 
 
-def clear_future_release_resolutions(release):
+def clear_future_release_resolutions(
+    release,
+    parse_release=parse_release,
+    compare_version_relay=compare_version_relay,
+):
     """
     Clear group resolutions of type `in_future_release` where:
     1. The organization the release belongs to has the "resolve-in-future-release" feature flag enabled
@@ -61,6 +79,8 @@ def clear_future_release_resolutions(release):
 
     release_parsed = parse_release(release.version, json_loads=orjson.loads).get("version_raw")
 
+    # TODO: Consider adding a database index on future_release_version or a semver_valid flag
+    # for faster filtering of valid semver versions.
     resolution_candidates = GroupResolution.objects.filter(
         type=GroupResolution.Type.in_future_release,
         status=GroupResolution.Status.pending,
@@ -81,7 +101,11 @@ def clear_future_release_resolutions(release):
 
             if compare_version_relay(release_parsed, future_parsed) >= 0:
                 resolution_list.append(resolution)
-        except Exception:
+        except (ValueError, TypeError, KeyError) as e:
+            logger.warning(
+                f"Failed to parse or compare semver for future_release_version "
+                f"'{resolution.future_release_version}' in group {resolution.group_id}: {e}"
+            )
             continue
 
     if not resolution_list:
@@ -94,17 +118,7 @@ def clear_future_release_resolutions(release):
     )
 
     for resolution in resolution_list:
-        try:
-            activity = Activity.objects.filter(
-                group=resolution.group_id,
-                type=ActivityType.SET_RESOLVED_IN_RELEASE.value,
-                ident=resolution.id,
-            ).order_by("-datetime")[0]
-        except IndexError:
-            continue
-
-        # TODO: Do we need to write a `GroupHistory` row here?
-        activity.update(data={"version": release.version})
+        _update_resolution_activity(resolution, release)
 
 
 @instrumented_task(

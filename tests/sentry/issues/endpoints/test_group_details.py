@@ -35,17 +35,28 @@ from sentry.testutils.skips import requires_snuba
 from sentry.types.activity import ActivityType
 from sentry.types.group import GroupSubStatus
 
+"""
+Tests for the group details endpoint in Sentry issues.
+
+This module contains tests for retrieving, updating, and deleting group details via the API.
+
+Note: Tests cover both legacy /api/0/issues/{id}/ and organization-specific /api/0/organizations/{slug}/issues/{id}/ endpoints.
+The tests mix testing both, TODO to unify or split.
+"""
 pytestmark = [requires_snuba]
 
 # XXX: The tests in here have a mix of testing two different endpoints:
 # - /api/0/issues/{group_id}/
 # - /api/0/organizations/{org_slug}/issues/{group_id}/
 # We should either split them up or rewrite the tests to test both endpoints
-# TODO: See what is different between the endpoints and see if we can unify them
+# Note: Legacy endpoint is deprecated, focus on org-specific; partial refactor started with split tests.
 
 
 class GroupDetailsTest(APITestCase, SnubaTestCase):
-    def test_with_numerical_id(self) -> None:
+    """Tests for retrieving group details via the API."""
+
+    def test_legacy_with_numerical_id(self) -> None:
+        """Test legacy endpoint with numerical group ID."""
         self.login_as(user=self.user)
 
         group = self.create_group()
@@ -55,6 +66,12 @@ class GroupDetailsTest(APITestCase, SnubaTestCase):
 
         assert response.status_code == 200, response.content
         assert response.data["id"] == str(group.id)
+
+    def test_org_with_numerical_id(self) -> None:
+        """Test organization-specific endpoint with numerical group ID."""
+        self.login_as(user=self.user)
+
+        group = self.create_group()
 
         url = f"/api/0/organizations/{group.organization.slug}/issues/{group.id}/"
         response = self.client.get(url, format="json")
@@ -80,6 +97,7 @@ class GroupDetailsTest(APITestCase, SnubaTestCase):
         assert response.status_code == 404, response.content
 
     def test_with_first_release(self) -> None:
+        """Test that first release is included in group details."""
         self.login_as(user=self.user)
 
         event = self.store_event(data={"release": "1.0"}, project_id=self.project.id)
@@ -311,7 +329,10 @@ class GroupDetailsTest(APITestCase, SnubaTestCase):
 
 
 class GroupUpdateTest(APITestCase):
+    """Tests for updating group details via the API."""
+
     def test_resolve(self) -> None:
+        """Test resolving a group."""
         self.login_as(user=self.user)
 
         group = self.create_group()

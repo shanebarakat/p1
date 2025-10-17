@@ -2,6 +2,11 @@ import orjson
 from django.db import models
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from sentry.models import Group, Release
+
 from sentry_relay.exceptions import RelayError
 from sentry_relay.processing import compare_version as compare_version_relay
 from sentry_relay.processing import parse_release
@@ -23,29 +28,31 @@ from sentry.utils import metrics
 @region_silo_model
 class GroupResolution(Model):
     """
-    Describes when a group was marked as resolved.
+    Describes when a group was marked as resolved, including options for resolving
+    in the current release, next release, or a specified future release.
     """
 
     __relocation_scope__ = RelocationScope.Excluded
 
     class Type:
-        in_release = 0
-        in_next_release = 1
-        in_future_release = 2
+        """Constants representing the type of resolution applied to the group."""
+
+        in_release = 0  # Resolved in a specific release
+        in_next_release = 1  # Resolved in the next release after the current one
+        in_future_release = 2  # Resolved in a specified future release (semver projects only)
 
     class Status:
         pending = 0
         resolved = 1
 
     group = FlexibleForeignKey("sentry.Group", unique=True)
-    # the release in which its suggested this was resolved
-    # which allows us to indicate if it still happens in newer versions
+    # The release in which it was suggested this was resolved, allowing detection of regressions
     release = FlexibleForeignKey("sentry.Release")
-    # This release field represents the latest release version associated with a group when the
-    # user chooses "resolve in next release", and is set for both semver and date ordered releases
+    # Stores the version of the release that was current when the user chose "resolve in next release"
+    # Used for both semver and non-semver projects to determine if a later release still has the resolution
     current_release_version = models.CharField(max_length=DB_VERSION_LENGTH, null=True, blank=True)
-    # This release field represents the future release version associated with a group when the
-    # user chooses "resolve in future release"
+    # Stores the user-specified future release version when choosing "resolve in future release"
+    # Only applicable to semver-versioned projects
     future_release_version = models.CharField(max_length=DB_VERSION_LENGTH, null=True, blank=True)
     type = BoundedPositiveIntegerField(
         choices=(
@@ -75,29 +82,16 @@ class GroupResolution(Model):
     __repr__ = sane_repr("group_id", "release_id")
 
     @classmethod
-    def has_resolution(cls, group, release):
+    def _get_resolution_data(cls, group: "Group") -> tuple | None:
         """
-        Determine if a resolution exists for the given group and release.
+        Retrieve the resolution data for the given group.
 
-        This is used to suggest if a regression has occurred.
+        Returns:
+            Tuple of (type, release_id, release_version, release_date_added, current_release_version, future_release_version)
+            or None if no resolution exists.
         """
-
-        def compare_release_dates_for_in_next_release(res_release, res_release_datetime, release):
-            """
-            Helper function that compares release versions based on date for
-            `GroupResolution.Type.in_next_release`
-            """
-            return res_release == release.id or res_release_datetime > release.date_added
-
         try:
-            (
-                res_type,
-                res_release,
-                res_release_version,
-                res_release_datetime,
-                current_release_version,
-                future_release_version,
-            ) = (
+            return (
                 cls.objects.filter(group=group)
                 .select_related("release")
                 .values_list(
@@ -110,10 +104,101 @@ class GroupResolution(Model):
                 )[0]
             )
         except IndexError:
+            return None
+
+    @staticmethod
+    def _compare_release_dates_for_in_next_release(
+        res_release: int, res_release_datetime: "datetime.datetime", release: "Release"
+    ) -> bool:
+        """
+        Determine if a resolution exists based on release ID or date for in_next_release type.
+
+        Returns True if the resolved release matches or is after the given release.
+        """
+        # Resolution exists if it's the same release or the resolved date is after the given release's date
+        return res_release == release.id or res_release_datetime > release.date_added
+
+    @classmethod
+    def _check_current_version_resolution(
+        cls, group: "Group", release: "Release", current_release_version: str, follows_semver: bool
+    ) -> bool | None:
+        """
+        Check resolution logic specific to current_release_version.
+
+        Returns:
+            bool: The resolution status if check succeeds.
+            None: If an exception occurs, indicating to fall back to general logic.
+        """
+        if follows_semver:
+            try:
+                current_release_raw = parse_release(
+                    current_release_version, json_loads=orjson.loads
+                ).get("version_raw")
+                release_raw = parse_release(release.version, json_loads=orjson.loads).get("version_raw")
+                # Resolution exists if current version >= given release version (no newer release yet)
+                # compare(current, release) >= 0 means current >= release
+                return compare_version_relay(current_release_raw, release_raw) >= 0
+            except RelayError:
+                return None
+        else:
+            try:
+                current_release_obj = Release.objects.get(
+                    organization_id=group.organization.id, version=current_release_version
+                )
+                return cls._compare_release_dates_for_in_next_release(
+                    current_release_obj.id,
+                    current_release_obj.date_added,
+                    release,
+                )
+            except Release.DoesNotExist:
+                return None
+        return None  # Should not reach here
+
+    @classmethod
+    def _check_future_release_resolution(cls, future_release_version: str, release_version: str) -> bool:
+        """
+        Check resolution for in_future_release type using semver comparison.
+
+        Returns True if the future version is greater than the given release version
+        (resolution still valid, no regression).
+        """
+        future_release_raw = parse_release(future_release_version, json_loads=orjson.loads).get(
+            "version_raw"
+        )
+        release_raw = parse_release(release_version, json_loads=orjson.loads).get("version_raw")
+        # compare(future, release) > 0 means future > release: resolution exists
+        # If future <= release, it's a regression (resolution no longer valid)
+        return compare_version_relay(future_release_raw, release_raw) > 0
+
+    @classmethod
+    def has_resolution(cls, group: "Group", release: "Release") -> bool:
+        """
+        Determine if a resolution exists for the given group and release.
+
+        This is used to suggest if a regression has occurred. Returns True if the
+        issue is still considered resolved in the given release.
+
+        Args:
+            group: The group to check resolution for.
+            release: The release to compare against.
+
+        Returns:
+            bool: True if resolution exists (no regression detected).
+        """
+        data = cls._get_resolution_data(group)
+        if data is None:
             return False
 
-        # if no release is present, we assume we've gone from "no release" to "some release"
-        # in application configuration, and thus this must be older
+        (
+            res_type,
+            res_release,
+            res_release_version,
+            res_release_datetime,
+            current_release_version,
+            future_release_version,
+        ) = data
+
+        # If no release provided, assume resolution exists (configuration change)
         if not release:
             return True
 
@@ -123,89 +208,53 @@ class GroupResolution(Model):
             release_version=release.version,
         )
 
-        # if current_release_version was set, then it means that initially Group was resolved in
-        # next release, which means a release will have a resolution if it is the same as
-        # `current_release_version` or was released before it according to either its semver version
-        # or its date. We make that decision based on whether the project follows semantic
-        # versioning or not
+        # Handle resolution with current_release_version (for 'in next release')
         if current_release_version:
-            if follows_semver:
-                try:
-                    # If current_release_version == release.version => 0
-                    # If current_release_version < release.version => -1
-                    # If current_release_version > release.version => 1
-                    current_release_raw = parse_release(
-                        current_release_version, json_loads=orjson.loads
-                    ).get("version_raw")
-                    release_raw = parse_release(release.version, json_loads=orjson.loads).get(
-                        "version_raw"
-                    )
-                    return compare_version_relay(current_release_raw, release_raw) >= 0
-                except RelayError:
-                    ...
-            else:
-                try:
-                    current_release_obj = Release.objects.get(
-                        organization_id=group.organization.id, version=current_release_version
-                    )
+            checked = cls._check_current_version_resolution(
+                group, release, current_release_version, follows_semver
+            )
+            if checked is not None:
+                return checked
+            # Fall through to general logic if check failed
 
-                    return compare_release_dates_for_in_next_release(
-                        res_release=current_release_obj.id,
-                        res_release_datetime=current_release_obj.date_added,
-                        release=release,
-                    )
-                except Release.DoesNotExist:
-                    ...
-
+        # Handle 'in future release' (semver only)
         elif (
             future_release_version
             and Release.is_semver_version(release.version)
             and Release.is_semver_version(future_release_version)
             and features.has("organizations:resolve-in-future-release", group.organization)
         ):
-            # we have a regression if future_release_version <= given_release.version
-            # if future_release_version == given_release.version => 0 # regression
-            # if future_release_version < given_release.version => -1 # regression
-            # if future_release_version > given_release.version => 1
-            future_release_raw = parse_release(future_release_version, json_loads=orjson.loads).get(
-                "version_raw"
-            )
-            release_raw = parse_release(release.version, json_loads=orjson.loads).get("version_raw")
-            return compare_version_relay(future_release_raw, release_raw) > 0
+            # No exception handling here, as per original; may raise if parse fails
+            return cls._check_future_release_resolution(future_release_version, release.version)
 
-        # We still fallback to the older model if either current_release_version was not set (
-        # i.e. In all resolved cases except for Resolved in Next Release) or if for whatever
-        # reason the semver/date checks fail (which should not happen!)
+        # Fallback to type-based logic
         if res_type in (None, cls.Type.in_next_release, cls.Type.in_future_release):
-            # Add metric here to ensure that this code branch ever runs given that
-            # clear_expired_resolutions changes the type to `in_release` once a Release instance
-            # is created
+            # Metric for legacy/ fallback usage
             metrics.incr("groupresolution.has_resolution.in_next_release", sample_rate=1.0)
 
-            return compare_release_dates_for_in_next_release(
-                res_release=res_release, res_release_datetime=res_release_datetime, release=release
+            return cls._compare_release_dates_for_in_next_release(
+                res_release, res_release_datetime, release
             )
         elif res_type == cls.Type.in_release:
-            # If release id provided is the same as resolved release id then return False
-            # regardless of whether it is a semver project or not
+            # For exact match, no resolution needed (already resolved)
             if res_release == release.id:
                 return False
 
             if follows_semver:
                 try:
-                    # A resolution only exists if the resolved release is greater (in semver
-                    # terms) than the provided release
                     res_release_raw = parse_release(
                         res_release_version, json_loads=orjson.loads
                     ).get("version_raw")
                     release_raw = parse_release(release.version, json_loads=orjson.loads).get(
                         "version_raw"
                     )
+                    # Resolution exists only if resolved release > given release (semver)
                     return compare_version_relay(res_release_raw, release_raw) == 1
                 except RelayError:
-                    ...
+                    # Fall back to date comparison
+                    pass
 
-            # Fallback to older model if semver comparison fails due to whatever reason
+            # Date-based fallback: resolution if resolved date >= given release date
             return res_release_datetime >= release.date_added
         else:
-            raise NotImplementedError
+            raise NotImplementedError("Unknown resolution type")

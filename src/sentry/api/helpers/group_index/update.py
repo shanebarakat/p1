@@ -355,6 +355,28 @@ def handle_resolve_in_release(
     acting_user: RpcUser | User | None,
     result: MutableMapping[str, Any],
 ) -> tuple[dict[str, Any], int | None]:
+    \"\"\"
+    Handle the resolution of groups in a release, future release, commit, or immediately.
+    
+    This function processes the resolution logic for different types of resolutions,
+    updates group resolutions, activities, and signals.
+    
+    Args:
+        status: The status string (e.g., 'resolvedInFutureRelease').
+        status_details: Dictionary containing resolution details like release or commit.
+        group_list: Sequence of Group objects to resolve.
+        projects: Sequence of Project objects.
+        project_lookup: Mapping of project ID to Project.
+        acting_user: The acting user or None.
+        result: Mutable mapping to update with resolution info.
+    
+    Returns:
+        Tuple of updated result dict and resolution type ID.
+    
+    Raises:
+        MultipleProjectsError: If resolution not supported for multiple projects.
+        ValueError: If no releases for future resolution.
+    \"\"\"
     res_type = None
     release = None
     future_release_version = None
@@ -398,7 +420,15 @@ def handle_resolve_in_release(
         release = status_details.get("inFutureRelease")
         # Release to resolve by may not exist yet, so just use a random placeholder
         # TODO: THIS CAN NEVER BE NONE -- what if no releases exist yet?
-        release_placeholder = release or get_release_to_resolve_by(projects[0])
+        release_placeholder = get_release_to_resolve_by(projects[0])
+        if release_placeholder is None:
+            logger.warning(
+                "No existing releases for project %s, cannot set future release resolution",
+                projects[0].id
+            )
+            raise ValueError("No existing releases to use as placeholder for future release resolution")
+        if release is None:
+            release = release_placeholder
         # Get the original version string stored by the validator
         future_release_version = status_details.get("_future_release_version")
 
@@ -440,11 +470,12 @@ def handle_resolve_in_release(
         res_type = GroupResolution.Type.in_release
         res_type_str = "in_release"
         res_status = GroupResolution.Status.resolved
-    elif status_details.get("inCommit"):
-        # TODO(jess): Same here, this is probably something we could do, but
-        # punting for now.
-        if len(projects) > 1:
-            raise MultipleProjectsError()
+        # Handle resolution via a specific commit.
+        elif status_details.get("inCommit"):
+            # TODO(jess): Same here, this is probably something we could do, but
+            # punting for now.
+            if len(projects) > 1:
+                raise MultipleProjectsError()
         commit = status_details["inCommit"]
         activity_type = ActivityType.SET_RESOLVED_IN_COMMIT.value
         activity_data = {"commit": commit.id}
@@ -513,6 +544,41 @@ def handle_resolve_in_release(
     result.update({"status": "resolved", "statusDetails": new_status_details})
 
     return dict(result), res_type
+
+
+def _create_resolution_params(
+    release: Release,
+    res_type: int,
+    res_status: int,
+    actor_id: int | None,
+    current_release_version: str | None = None,
+    future_release_version: str | None = None,
+) -> ResolutionParams:
+    \"\"\"
+    Create a ResolutionParams dict for GroupResolution creation or update.
+    
+    Args:
+        release: The release object.
+        res_type: Resolution type.
+        res_status: Resolution status.
+        actor_id: Actor ID.
+        current_release_version: Optional current version for next release.
+        future_release_version: Optional future version.
+    
+    Returns:
+        Dict with resolution parameters.
+    \"\"\"
+    params: ResolutionParams = {
+        "release": release,
+        "type": res_type,
+        "status": res_status,
+        "actor_id": actor_id,
+    }
+    if current_release_version is not None:
+        params["current_release_version"] = current_release_version
+    if future_release_version is not None:
+        params["future_release_version"] = future_release_version
+    return params
 
 
 def process_group_resolution(
@@ -626,7 +692,10 @@ def process_group_resolution(
                         # If it gets here, it means we don't know the upcoming
                         # release yet because it does not exist, and so we should
                         # fall back to our current model
-                        ...
+                        logger.debug(
+                            "No next release found after %s for group %s, falling back to in_next_release",
+                            current_release_version, group.id
+                        )
 
         elif res_type == GroupResolution.Type.in_future_release and future_release_version:
             resolution_params.update({"future_release_version": future_release_version})
@@ -1107,4 +1176,6 @@ def handle_assigned_to(
                     had_to_deassign=True,
                 )
             )
+        return None
+ )
         return None

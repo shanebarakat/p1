@@ -60,7 +60,7 @@ from sentry.utils.cache import cache
 from sentry.utils.safe import safe_execute
 from sentry.utils.snuba import aliased_query, raw_query
 
-# TODO(jess): remove when snuba is primary backend
+
 snuba_tsdb = SnubaTSDB(**settings.SENTRY_TSDB_OPTIONS)
 
 
@@ -171,6 +171,7 @@ def _make_group_project_response(project: Project) -> GroupProjectResponse:
 
 
 def _get_status_label(group: Group):
+    """Get the label for the group's status."""
     status = group.status
 
     if status == GroupStatus.UNRESOLVED and group.is_over_resolve_age():
@@ -203,6 +204,10 @@ def _get_level_label(group: Group):
 
 
 class GroupSerializerBase(Serializer, ABC):
+    """Base serializer for the Group model.
+
+    Provides common serialization logic for Group instances including attributes like assignees, subscriptions, and status details.
+    """\n    \"\"\"Base serializer for the Group model.\n\n    This abstract base class provides common functionality for serializing Group instances,\n    including handling assignees, subscriptions, resolutions, and annotations.\n    \"\"\"
     def __init__(
         self,
         collapse=None,
